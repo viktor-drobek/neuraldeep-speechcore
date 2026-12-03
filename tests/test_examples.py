@@ -77,7 +77,8 @@ class ExampleTests(unittest.TestCase):
                       "In this skill the submission itself stays disabled"):
             self.assertNotIn(claim, skill)
         relay = (root / "STARTER_RELAY.md").read_text(encoding="utf-8")
-        self.assertIn("a subscription key is blocked at the guard", relay)
+        self.assertIn("speechcore.neuraldeep.ru/api/usage", relay)
+        self.assertIn("one upload consumes one transcription", relay)
 
 
 if __name__ == "__main__":

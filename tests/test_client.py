@@ -34,6 +34,10 @@ def quota(service):
     return {"tier": "starter", "daily_pages": {"remaining": 8}, "monthly_pages": {"remaining": 12}}
 
 
+def speechcore_usage(remaining=8, used_today=2, daily_limit=10):
+    return {"used_today": used_today, "daily_limit": daily_limit, "remaining": remaining}
+
+
 class SafetyTests(unittest.TestCase):
     def test_keys_come_from_the_skill_variable_then_the_shared_one(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"CODDY_HOME": tmp}, clear=True):
@@ -108,9 +112,25 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaises(client.Blocked):
             client.guard("search", "web", lim, price, quota("search"), 1)
 
-    def test_speechcore_is_blocked_without_verified_quota(self):
-        with self.assertRaises(client.Blocked):
-            client.guard("speechcore", "upload", limits(), {"prices": [{"model": "speechcore", "premium": False}]}, {}, 1)
+    def test_speechcore_guard_accepts_documented_usage_quota(self):
+        price = {"prices": [{"model": "speechcore", "premium": False}]}
+        self.assertIsNone(client.guard("speechcore", "upload", limits(), price, speechcore_usage(), 1))
+
+    def test_speechcore_guard_rejects_missing_or_exhausted_usage(self):
+        price = {"prices": [{"model": "speechcore", "premium": False}]}
+        for usage in ({}, speechcore_usage(remaining=0), speechcore_usage(remaining=1, used_today=10, daily_limit=10)):
+            with self.subTest(usage=usage), self.assertRaises(client.Blocked):
+                client.guard("speechcore", "upload", limits(), price, usage, 1)
+
+    def test_speechcore_preflight_uses_usage_and_one_transcription(self):
+        price = {"prices": [{"model": "speechcore", "premium": False}]}
+        with patch.object(client, "request", side_effect=[limits(), price, speechcore_usage()]) as req:
+            observed = client.preflight("speechcore", "upload", "fixture", 17)
+        self.assertEqual([call.args[1] for call in req.call_args_list],
+                         [client.HUB + "/limits", client.PRICES, client.SPEECH + "/usage"])
+        self.assertEqual(observed["endpoint"], client.SPEECH + "/usage")
+        self.assertEqual(observed["units_required"], 1)
+        self.assertEqual(observed["usage"], speechcore_usage())
 
     def test_whisper_is_blocked_without_verified_quota(self):
         price = {"prices": [{"model": "gigaam-v3", "premium": False}]}
@@ -138,7 +158,9 @@ class SafetyTests(unittest.TestCase):
                 patch.object(client, "request", side_effect=[limits(), price]), \
                 patch.object(sys, "argv", ["client.py", "check", "--minutes", "1"]), patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(client.main(), 1)
-        self.assertIn("gigaam-v3 remaining-quota endpoint unverified", json.loads(out.getvalue())["errors"][0])
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("Cannot proceed", result["errors"][0])
 
     def test_transcription_model_needs_its_own_price_row(self):
         price = {"prices": [{"model": "whisper-1", "premium": False}]}
@@ -156,7 +178,9 @@ class SafetyTests(unittest.TestCase):
                 patch.object(client, "request", side_effect=[limits(), price]) as req, \
                 patch.object(sys, "argv", ["client.py", "check", "--model", "gigaam-v3", "--minutes", "1"]), patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(client.main(), 1)
-        self.assertIn("gigaam-v3 remaining-quota endpoint unverified", json.loads(out.getvalue())["errors"][0])
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("Cannot proceed", result["errors"][0])
         self.assertEqual([c.args[:2] for c in req.call_args_list], [("GET", client.HUB + "/limits"), ("GET", client.PRICES)])
         podlodka = {"prices": [{"model": "whisper-podlodka-turbo", "premium": False}]}
         with tempfile.TemporaryDirectory() as tmp, patch.object(client, "SERVICE", "whisper"), patch.object(client, "resolve_keys", return_value=("NEURALDEEP_API_KEY", ["fixture"])), \
@@ -165,7 +189,9 @@ class SafetyTests(unittest.TestCase):
                                            "--state", str(Path(tmp) / "s.json"), "--output", str(Path(tmp) / "t.json")]):
             Path(tmp, "a.wav").write_bytes(b"RIFF")
             self.assertEqual(client.main(), 1)
-        self.assertIn("whisper-podlodka-turbo remaining-quota endpoint unverified", json.loads(out.getvalue())["errors"][0])
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("Cannot proceed", result["errors"][0])
         self.assertNotIn("POST", [c.args[0] for c in req.call_args_list])
 
     def test_model_flag_is_refused_outside_transcription_and_for_unknown_models(self):
@@ -815,8 +841,7 @@ class SafetyTests(unittest.TestCase):
                 self.assertEqual(client.main(), 1)
             result = json.loads(out.getvalue())
             self.assertEqual(result["status"], "blocked")
-            self.assertIn("gigaam-v3 remaining-quota endpoint unverified", result["errors"][0])
-            self.assertIn("wallet", result["errors"][0])
+            self.assertIn("Cannot proceed", result["errors"][0])
             self.assertFalse(output.exists())
             self.assertNotIn("POST", [c.args[0] for c in req.call_args_list])
 
@@ -1915,15 +1940,21 @@ class SafetyTests(unittest.TestCase):
             ("GET", client.SPEECH + "/transcriptions/job-fixture")])
         self.assertEqual(result["quota_observed"]["estimate_rub"], 3.0)
 
-    def test_subscription_keys_still_cannot_upload_to_speechcore_or_transcribe(self):
-        for service, op, price in (("whisper", "transcribe", "gigaam-v3"), ("speechcore", "upload", "speechcore")):
-            prices = {"prices": [{"model": price, "premium": False}]}
-            with self.subTest(service=service), tempfile.TemporaryDirectory() as tmp:
-                code, result, req = self.cli(self.audio_args(tmp, "run", op), [limits(), prices],
-                                             ("NEURALDEEP_API_KEY", ["subscription-secret"]), service)
-                self.assertEqual((code, result["status"]), (1, "blocked"))
-                self.assertIn("remaining-quota endpoint unverified", result["errors"][0])
-                self.assertNotIn("POST", [c.args[0] for c in req.call_args_list])
+    def test_subscription_transcription_stays_blocked_but_speechcore_uses_usage(self):
+        prices = {"prices": [{"model": "gigaam-v3", "premium": False}]}
+        code, result, req = self.cli(["check", "--minutes", "1"], [limits(), prices],
+                                     ("NEURALDEEP_API_KEY", ["subscription-secret"]), "whisper")
+        self.assertEqual((code, result["status"]), (1, "blocked"))
+        self.assertIn("Cannot proceed", result["errors"][0])
+        self.assertNotIn("POST", [c.args[0] for c in req.call_args_list])
+
+        prices = {"prices": [{"model": "speechcore", "premium": False}]}
+        code, result, req = self.cli(["check", "--minutes", "17"], [limits(), prices, speechcore_usage()],
+                                     ("NEURALDEEP_SPEECHCORE_API_KEY", ["subscription-secret"]), "speechcore")
+        self.assertEqual((code, result["status"]), (0, "ready"))
+        self.assertEqual(result["quota_observed"]["units_required"], 1)
+        self.assertEqual(result["quota_observed"]["endpoint"], client.SPEECH + "/usage")
+        self.assertEqual([c.args[1] for c in req.call_args_list][2:], [client.SPEECH + "/usage"])
 
     def test_minute_billed_services_need_minutes(self):
         rows = {"prices": [{"model": "speechcore", "billing": "minute", "rub_per_min": 1.0, "premium": False}]}

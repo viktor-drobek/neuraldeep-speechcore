@@ -2,9 +2,9 @@
 
 ## Before spending
 
-In this repository a subscription key is blocked at the guard for uploads, because
-no SpeechCore remaining-quota endpoint is verified; a wallet key uploads only up to
-the amount the user approved, and `resume` reads an existing job.
+In this repository a subscription key may upload only after the documented
+SpeechCore usage preflight confirms at least one remaining transcription; a wallet
+key uploads only up to the amount the user approved, and `resume` reads an existing job.
 
 The helper spends from a Starter subscription, or from the wallet only up to an
 amount the user approved (`--wallet-limit`, see SKILL.md, "Paying from the wallet").
@@ -25,6 +25,13 @@ separate service buckets. An allowed preflight is an observation, not a quota
 reservation: another client can spend between the GET and POST. Handle 429 as
 an error rather than assuming the preflight guarantees acceptance.
 
+SpeechCore is the exception to the generic bucket shape: its documented
+`GET https://speechcore.neuraldeep.ru/api/usage` returns `used_today`,
+`daily_limit` and `remaining`. The helper checks that
+`remaining == daily_limit - used_today` and requires `remaining >= 1`, because
+one upload consumes one transcription. The `--minutes` value is not used for a
+subscription quota decision; it is used only for the wallet estimate.
+
 `GET /v1/limits`, service quota/balance checks, async status polling, and result
 retrieval do not spend service quota. Not every GET is free: Search `/tg` is a
 billed search and goes through the same guard. Do not poll quota endpoints
@@ -42,7 +49,7 @@ No credentials, account snapshots, or live remaining values are test fixtures.
 | Search | `/v1/search/quota`: `tier`; `search` and `crawl` each have `mode: tier`, `day.remaining`, `month.remaining` | `search:web`, `search:tg`, `search:crawl` |
 | OCR | `/v1/ocr/balance`: `tier`, `daily_pages.remaining`, `monthly_pages.remaining` | `ocr:extract` |
 | Images | `/v1/images/quota`: `tier`, `img.day.remaining`, `img.month.remaining` | `image:generate`, `image:upscale`, `image:background_remove`, `image:enhance`, `image:avatar` |
-| SpeechCore | **Unverified: subscription uploads blocked.** The reference does not identify a live remaining-quota endpoint; a wallet key can pay with the user's approval. | `speechcore` (non-premium alone is insufficient) |
+| SpeechCore | `/usage`: `used_today`, `daily_limit`, `remaining`; one upload requires `remaining >= 1` | `speechcore` (`billing: minute` for wallet billing; subscription usage is counted in transcriptions) |
 | Diarization | `/v1/audio/diarize/quota`: `unit: minute`, `tier`, `day` and `month` each with `used` and `limit`; there is no `remaining` field, so the helper uses `limit - used` (verified read-only on 2026-10-18) | `audio:diarize` (`billing: unit`) |
 
 OCR requires a locally verified input page count through `--pages`. `fast`
@@ -54,8 +61,8 @@ wallet-affordable count for the daily and monthly subscription buckets.
 Image generation and processing POSTs return `{task_uid}`, not PNG bytes.
 All operations use `/v1/images/tasks/{uid}` until `finished`, then the binary
 `/result` endpoint. OCR uses `{id}` and `completed`; SpeechCore's documented
-`{task_id}` uses `completed`; this helper uploads to SpeechCore only from an
-approved wallet key. Advertised daily ceilings are not a live budget and cannot unblock uploads.
+`{task_id}` uses `completed`. Advertised daily ceilings are not a live budget;
+SpeechCore uses its `/usage` response for the subscription preflight.
 
 ## Run and recover
 
