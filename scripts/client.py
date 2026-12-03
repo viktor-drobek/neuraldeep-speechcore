@@ -26,7 +26,7 @@ HUB = "https://api.neuraldeep.ru/v1"
 SPEECH = "https://speechcore.neuraldeep.ru/api"
 PRICES = "https://neuraldeep.ru/api/public/wallet-prices"
 QUOTAS = {"search": "/search/quota", "ocr": "/ocr/balance", "images": "/images/quota",
-          "diarize": "/audio/diarize/quota"}
+          "diarize": "/audio/diarize/quota", "speechcore": "/usage"}
 OPERATIONS = {"search": ("web", "tg", "crawl"), "ocr": ("extract",),
               "images": ("generate", "upscale", "background/remove", "enhance", "avatar"),
               "speechcore": ("upload",), "whisper": ("transcribe",), "diarize": ("diarize",)}
@@ -255,12 +255,18 @@ def guard(service, operation, limits, prices, quota, units, model=None):
             raise Blocked("Positive integer quota cost required")
         if service == "diarize" and units > MAX_DIARIZE_MINUTES:
             raise Blocked("Audio longer than 4 hours is not accepted")
-        if service == "speechcore":
-            raise Blocked("SpeechCore remaining-quota endpoint unverified; subscription uploads disabled, "
-                          "a wallet key can pay with the user's approval")
         if service == "whisper":
             raise Blocked(f"{model} remaining-quota endpoint unverified; subscription transcription disabled, "
                           "a wallet key can pay with the user's approval")
+        if service == "speechcore":
+            if any(type(quota.get(field)) is not int or quota[field] < 0
+                   for field in ("used_today", "daily_limit", "remaining")):
+                raise Blocked("Insufficient or invalid SpeechCore usage schema")
+            if quota["remaining"] != quota["daily_limit"] - quota["used_today"]:
+                raise Blocked("Insufficient or invalid SpeechCore usage schema")
+            if quota["remaining"] < units:
+                raise Blocked("Insufficient SpeechCore transcription quota")
+            return
         if quota["tier"] != "starter":
             raise Blocked("Service quota tier differs from Starter")
         if service == "search":
@@ -355,13 +361,18 @@ def preflight(service, operation, key, units, model=None):
     mode = limits.get("key", {}).get("billing_mode") if isinstance(limits, dict) and isinstance(limits.get("key"), dict) else None
     if mode == "wallet":
         return wallet_quote(service, operation, limits, prices, units, model=model)
-    quota = request("GET", HUB + QUOTAS[service], key) if service in QUOTAS else {}
-    guard(service, operation, limits, prices, quota, units, model=model)
+    quota_units = 1 if service == "speechcore" else units
+    quota_url = SPEECH + QUOTAS[service] if service == "speechcore" else HUB + QUOTAS[service]
+    quota = request("GET", quota_url, key) if service in QUOTAS else {}
+    guard(service, operation, limits, prices, quota, quota_units, model=model)
     # Persist only relevant quota fields, never the account-wide limits response.
     fields = {"search": ("search", "crawl"), "ocr": ("daily_pages", "monthly_pages"), "images": ("img",),
-              "diarize": ("unit", "day", "month")}
-    return {"observed_at": now(), "billing": "subscription", "endpoint": HUB + QUOTAS[service],
-            "units_required": units, "buckets": {k: quota[k] for k in fields[service]}}
+              "diarize": ("unit", "day", "month"), "speechcore": ("used_today", "daily_limit", "remaining")}
+    observed = {"observed_at": now(), "billing": "subscription", "endpoint": quota_url,
+                "units_required": quota_units, "buckets": {k: quota[k] for k in fields[service]}}
+    if service == "speechcore":
+        observed["usage"] = {k: quota[k] for k in fields[service]}
+    return observed
 
 
 def choose_key(variable, keys, operation, units, model=None, wallet_limit=None):

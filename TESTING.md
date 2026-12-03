@@ -29,9 +29,10 @@ No billed endpoint was called during development or verification. Publication is
 
 Official documentation and documented read-only quota endpoints were inspected;
 only schema structure and public operation classification informed the fixtures.
-SpeechCore remaining quota is unverified, so upload remains blocked. No end-to-end
-paid test was performed. Artifact formats and submission contracts follow provider
-documentation; the tests exercise mocked responses, not a claim of live success.
+At the time of this initial run, SpeechCore remaining quota was unverified, so
+upload remained blocked. No end-to-end paid test was performed. Artifact formats
+and submission contracts follow provider documentation; the tests exercise mocked
+responses, not a claim of live success.
 
 A further regression test exposed a CLI catch-all that hid sanitized block
 reasons; it was fixed. A mocked workflow test covers all five image operations
@@ -70,7 +71,9 @@ state, refusal of non-resumable states without HTTP calls, and per-service job
 ID fields. The last test failed because a SpeechCore upload response's
 `task_id` was read as `id`; the helper now maps `task_uid`/`id`/`task_id` per
 service. `python3 -B -m unittest discover -s tests`: **26 tests passed**.
-Uploads remain blocked; the job-ID test patches the submission step.
+At that point uploads remained blocked; the job-ID test patches the submission step.
+The later `/usage` verification supersedes this preflight limitation for subscription
+SpeechCore uploads when `remaining >= 1`; wallet uploads still require approval.
 
 ## HTTPError response closing
 

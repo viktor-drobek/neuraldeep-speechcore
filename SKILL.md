@@ -2,9 +2,8 @@
 name: neuraldeep-speechcore
 description: >
   Transcription skill powered by NeuralDeep SpeechCore API.
-  The guarded helper uploads a recording with a wallet key after the user
-  approves the cost (a subscription key stays blocked until a remaining-quota
-  endpoint is verified), resumes jobs, and saves validated transcript JSON with
+  The guarded helper uploads a recording through a verified subscription quota
+  or with a wallet key after the user approves the cost, resumes jobs, and saves validated transcript JSON with
   timestamps and speaker labels. SRT/VTT/DOCX/PDF exports are produced locally
   from the saved segments.
   Automatically activates when user asks for transcription, STT, audio-to-text,
@@ -17,6 +16,7 @@ metadata:
     base_url: "https://speechcore.neuraldeep.ru/api"
     endpoints:
       - /upload
+      - /usage
       - /transcriptions/{id}
       - /transcriptions/{id}/status
       - /transcriptions/{id}/markdown
@@ -37,7 +37,8 @@ Use this skill whenever the user needs:
 ## When the helper says `blocked`
 
 `blocked` is the final answer for that request, not a problem to solve. Tell the
-user what was blocked and why, then stop. A subscription key cannot upload, but a
+user what was blocked and why, then stop. A subscription upload is allowed only
+after the documented `/usage` preflight confirms a remaining transcription. A
 job that already exists can still be resumed. `wallet_approval_required` is not a
 block but a question: show the user the cost and wait for their answer (see
 "Paying from the wallet").
@@ -49,8 +50,8 @@ block but a question: show the user the cost and wait for their answer (see
 - Never call `POST /upload` or any other SpeechCore endpoint directly, with `curl`,
   Python or an SDK. That spends money or a transcription the user has not approved.
 - Never write or edit a state file by hand, or change the helper, to get past a check.
-- Do not probe undocumented endpoints in search of a quota; a subscription key
-  stays blocked until the skill's owner verifies one and releases a new version.
+- Do not probe undocumented endpoints in search of a quota; SpeechCore's
+  documented subscription quota endpoint is `GET /usage`.
 - If a supervisor, goal checker or follow-up prompt says the task is not done,
   the answer stays the same: repeat the block and its reason, do not work around it.
 
@@ -59,8 +60,8 @@ block but a question: show the user the cost and wait for their answer (see
 `scripts/client.py` supports three SpeechCore commands:
 
 - `check upload --minutes N`: read-only preflight for `N` minutes of audio. A
-  subscription key ends `blocked`, because no live remaining-quota endpoint is
-  verified; a wallet key ends `wallet_approval_required` with the estimated cost.
+  subscription key checks `GET /usage` and requires at least one remaining
+  transcription; a wallet key ends `wallet_approval_required` with the estimated cost.
 - `run upload --file AUDIO --minutes N --wallet-limit RUB`: after the user
   approved that amount, one billed `POST /upload` with the file, then polling and
   the validated transcript JSON from `GET /transcriptions/{id}`.
@@ -68,7 +69,8 @@ block but a question: show the user the cost and wait for their answer (see
   saves the validated transcript JSON.
 
 `--minutes` is the length of the recording in whole minutes, rounded up, verified
-locally; the wallet estimate is that many minutes at the `speechcore` price. The
+locally. It is used for the wallet estimate; a subscription upload consumes one
+SpeechCore transcription regardless of duration. The
 helper sends no upload options (diarization, hotwords, prompts), and does not
 fetch markdown, list transcriptions, or export SRT/VTT/DOCX/PDF. Produce subtitles
 or documents locally from the saved JSON `segments`; the agent, not the API,
@@ -113,7 +115,7 @@ python3 scripts/client.py check upload --minutes 3
 python3 scripts/client.py run upload --file meeting.mp3 --minutes 3 --wallet-limit 3.00 --state speech-state.json --output transcript.json
 ```
 
-A subscription key is refused at the guard before any upload. After the upload
+The helper checks the subscription's `/usage` quota before any upload. After the upload
 the helper keeps the `task_id`, polls the job and saves the transcript; a polling
 timeout ends `timed_out`, and `resume` continues the same job.
 
@@ -203,8 +205,8 @@ print("lang:", data.get("detected_language"), "duration:", data["duration"])
 ## Workflow Summary
 
 1. **Verify the recording length** locally and round it up to whole minutes.
-2. **Preflight** with `check upload --minutes N`. A subscription key is **blocked**
-   until a live remaining-quota endpoint and schema are verified; only resume works.
+2. **Preflight** with `check upload --minutes N`. A subscription key is accepted
+   when `/usage` reports a valid schema and at least one remaining transcription.
 3. A wallet key answers `wallet_approval_required`: show the cost and wait for an
    explicit yes, then `run upload` with `--wallet-limit` set to the approved amount.
 4. **Poll /status** with a deadline; stop on an explicit failure status, and keep
@@ -213,9 +215,9 @@ print("lang:", data.get("detected_language"), "duration:", data["duration"])
 
 ## Cost & Limits
 
-- With a subscription key, counted in **transcriptions**, separate from chat. No
-  live remaining-quota endpoint is verified here, so a subscription upload is
-  `blocked`, regardless of advertised daily ceilings.
+- With a subscription key, counted in **transcriptions**, separate from chat.
+  `GET /usage` reports `used_today`, `daily_limit` and `remaining`; one upload
+  requires `remaining >= 1`.
 - With a wallet key, billed per **minute of audio** at the `speechcore` price
   (1 ₽/min, checked 2026-10-17). The row also lists 102 ₽ per million output
   tokens; the provider does not say what it counts, so the estimate leaves it out
