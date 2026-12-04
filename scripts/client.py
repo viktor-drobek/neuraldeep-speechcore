@@ -323,16 +323,19 @@ def wallet_quote(service, operation, limits, prices, units, model=None):
         tokens = rows[0].get("out_rub_1m")
         balance = limits["wallet"]["balance_rub"]
         cap = limits["key"]["cap"]
-        if not finite(balance) or type(cap["cap_blocked"]) is not bool:
+        if not finite(balance):
             raise TypeError()
         estimate = math.ceil(round(units * rate * 100, 6)) / 100  # whole kopecks, rounded up
         if estimate > balance:
             raise Blocked(f"Wallet balance {balance:.2f} RUB is below the estimated {estimate:.2f} RUB")
-        spend_cap, spent = cap["spend_cap_rub"], cap["spent_rub"]
-        if not finite(spend_cap) or not finite(spent):
-            raise TypeError()
-        if cap["cap_blocked"] or (spend_cap > 0 and spent + estimate > spend_cap):
-            raise Blocked("The key's spending cap does not cover the estimated cost")
+        if cap is not None:
+            if not isinstance(cap, dict) or type(cap.get("cap_blocked")) is not bool:
+                raise TypeError()
+            spend_cap, spent = cap["spend_cap_rub"], cap["spent_rub"]
+            if not finite(spend_cap) or not finite(spent):
+                raise TypeError()
+            if cap["cap_blocked"] or (spend_cap > 0 and spent + estimate > spend_cap):
+                raise Blocked("The key's spending cap does not cover the estimated cost")
     except (KeyError, TypeError, AttributeError):
         raise Blocked("Unrecognized limits, prices, or wallet schema") from None
     observed = {"observed_at": now(), "billing": "wallet", "price_id": target, "units": units,

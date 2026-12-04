@@ -1815,6 +1815,14 @@ class SafetyTests(unittest.TestCase):
         self.assertNotIn("secret", out.getvalue())
         return code, json.loads(out.getvalue()), req
 
+    def test_null_spending_cap_is_treated_as_unlimited(self):
+        limits = self.wallet_limits()
+        limits["key"]["cap"] = None
+        code, result, req = self.cli(["check", "--minutes", "2"], [limits, self.diarize_prices()])
+        self.assertEqual((code, result["status"]), (1, "wallet_approval_required"))
+        self.assertEqual(result["quota_observed"]["estimate_rub"], 0.6)
+        self.assertEqual([c.args[1] for c in req.call_args_list], [client.HUB + "/limits", client.PRICES])
+
     def test_a_wallet_key_asks_for_approval_with_a_cost_estimate(self):
         code, result, req = self.cli(["check", "--minutes", "2"], [self.wallet_limits(), self.diarize_prices()])
         self.assertEqual((code, result["status"]), (1, "wallet_approval_required"))
