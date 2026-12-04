@@ -454,6 +454,43 @@ class SafetyTests(unittest.TestCase):
         return json.dumps({"detected_language": "en", "duration": 2.5,
                            "segments": [{"speaker": "SPEAKER_00", "text": "hello", "start": 0, "end": 2.5}]}).encode()
 
+    def test_speechcore_upload_options_are_query_parameters(self):
+        from argparse import Namespace
+        args = Namespace(payload=None, file=None, operation="upload", profile="fast", model=None,
+                         diarize=True, diarize_speakers_num=3, diarize_max_speakers=None,
+                         language="ru", hotwords="NeuralDeep,RAG", initial_prompt="Technical call")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(client, "SERVICE", "speechcore"):
+            args.file = str(Path(tmp) / "input.mp4")
+            Path(args.file).write_bytes(b"fixture")
+            with patch.object(client, "multipart", return_value=(b"body", "application/octet-stream")):
+                method, url, body, _ = client.submission(args)
+        self.assertEqual(method, "POST")
+        self.assertEqual(body, b"body")
+        self.assertIn("diarize=true", url)
+        self.assertIn("diarize_speakers_num=3", url)
+        self.assertIn("language=ru", url)
+        self.assertIn("hotwords=NeuralDeep%2CRAG", url)
+        self.assertIn("initial_prompt=Technical+call", url)
+
+    def test_speechcore_markdown_and_speakers_urls_are_read_only(self):
+        from argparse import Namespace
+        args = Namespace(markdown=True, speakers=False, min_seconds=10)
+        self.assertEqual(client.speechcore_extra_urls("job-fixture", args),
+                         (client.SPEECH + "/transcriptions/job-fixture/status",
+                          client.SPEECH + "/transcriptions/job-fixture/markdown", "completed"))
+        args.markdown, args.speakers = False, True
+        self.assertEqual(client.speechcore_extra_urls("job-fixture", args)[1],
+                         client.SPEECH + "/transcriptions/job-fixture/speakers?min_seconds=10")
+
+    def test_speechcore_speakers_result_schema_is_validated(self):
+        from argparse import Namespace
+        args = Namespace(markdown=False, speakers=True)
+        data = json.dumps({"speakers_count": 2, "active_speakers_count": 1, "speakers": []}).encode()
+        self.assertEqual(client.validate_speechcore_extra((data, "application/json"), args),
+                         (data, "application/json"))
+        with self.assertRaises(client.RequestError):
+            client.validate_speechcore_extra((b"{}", "application/json"), args)
+
     def test_speechcore_resume_polls_until_completed_and_saves_transcript(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(client, "SERVICE", "speechcore"), patch.object(client, "resolve_keys", return_value=("NEURALDEEP_API_KEY", ["fixture"])), patch.object(client.time, "sleep"):
             args = self.args(tmp)
@@ -1006,6 +1043,28 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual(result["status"], expected)
             if expected == "ready":
                 self.assertEqual(result["quota_observed"]["units_required"], 7)
+
+    def test_speechcore_history_reads_transcriptions_without_post(self):
+        import io
+        import sys
+        answer = [{"task_id": "job-1", "status": "completed", "created_at": "2026-12-04T00:00:00Z"}]
+        with patch.object(client, "SERVICE", "speechcore"), \
+                patch.object(client, "resolve_keys", return_value=("NEURALDEEP_SPEECHCORE_API_KEY", ["fixture"])), \
+                patch.object(client, "request", return_value=answer) as req, \
+                patch.object(sys, "argv", ["client.py", "history", "--limit", "5", "--no-proxy"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(client.main(), 0)
+        self.assertEqual(req.call_args.args[:2], ("GET", client.SPEECH + "/transcriptions?limit=5"))
+        self.assertEqual(json.loads(out.getvalue())["transcriptions"], answer)
+
+    def test_history_is_speechcore_only(self):
+        import io
+        import sys
+        with patch.object(client, "SERVICE", "images"), patch.object(client, "request") as req, \
+                patch.object(sys, "argv", ["client.py", "history"]), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(client.main(), 1)
+        self.assertEqual(json.loads(out.getvalue())["status"], "blocked")
+        req.assert_not_called()
 
     def test_minutes_flag_and_merge_are_diarization_only(self):
         import io
@@ -1804,6 +1863,12 @@ class SafetyTests(unittest.TestCase):
 
     def diarize_prices(self, rate=0.3, premium=False):
         return {"prices": [{"model": "audio:diarize", "billing": "unit", "unit_rub": rate, "premium": premium}]}
+
+    def test_wallet_quote_accepts_null_unlimited_spending_cap(self):
+        limits = self.wallet_limits()
+        limits["key"]["cap"] = None
+        quote = client.wallet_quote("diarize", "diarize", limits, self.diarize_prices(), 2)
+        self.assertEqual(quote["estimate_rub"], 0.6)
 
     def cli(self, argv, responses, keys=("NEURALDEEP_DIARIZATION_API_KEY", ["wallet-secret"]), service="diarize"):
         import io
