@@ -357,8 +357,14 @@ def wallet_warning(observed):
 
 def preflight(service, operation, key, units, model=None):
     limits = request("GET", HUB + "/limits", key)
-    prices = request("GET", PRICES, key)
     mode = limits.get("key", {}).get("billing_mode") if isinstance(limits, dict) and isinstance(limits.get("key"), dict) else None
+    if service == "speechcore" and mode == "subscription":
+        quota = request("GET", SPEECH + "/usage", key)
+        guard(service, operation, limits, {"prices": [{"model": "speechcore", "premium": False}]}, quota, 1, model=model)
+        return {"observed_at": now(), "billing": "subscription", "endpoint": SPEECH + "/usage",
+                "units_required": 1, "buckets": {k: quota[k] for k in ("used_today", "daily_limit", "remaining")},
+                "usage": {k: quota[k] for k in ("used_today", "daily_limit", "remaining")}}
+    prices = request("GET", PRICES, key)
     if mode == "wallet":
         return wallet_quote(service, operation, limits, prices, units, model=model)
     quota_units = 1 if service == "speechcore" else units

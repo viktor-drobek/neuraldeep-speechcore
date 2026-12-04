@@ -123,14 +123,14 @@ class SafetyTests(unittest.TestCase):
                 client.guard("speechcore", "upload", limits(), price, usage, 1)
 
     def test_speechcore_preflight_uses_usage_and_one_transcription(self):
-        price = {"prices": [{"model": "speechcore", "premium": False}]}
-        with patch.object(client, "request", side_effect=[limits(), price, speechcore_usage()]) as req:
+        with patch.object(client, "request", side_effect=[limits(), speechcore_usage()]) as req:
             observed = client.preflight("speechcore", "upload", "fixture", 17)
         self.assertEqual([call.args[1] for call in req.call_args_list],
-                         [client.HUB + "/limits", client.PRICES, client.SPEECH + "/usage"])
+                         [client.HUB + "/limits", client.SPEECH + "/usage"])
         self.assertEqual(observed["endpoint"], client.SPEECH + "/usage")
         self.assertEqual(observed["units_required"], 1)
         self.assertEqual(observed["usage"], speechcore_usage())
+        self.assertNotIn(client.PRICES, [call.args[1] for call in req.call_args_list])
 
     def test_whisper_is_blocked_without_verified_quota(self):
         price = {"prices": [{"model": "gigaam-v3", "premium": False}]}
@@ -1948,13 +1948,12 @@ class SafetyTests(unittest.TestCase):
         self.assertIn("Cannot proceed", result["errors"][0])
         self.assertNotIn("POST", [c.args[0] for c in req.call_args_list])
 
-        prices = {"prices": [{"model": "speechcore", "premium": False}]}
-        code, result, req = self.cli(["check", "--minutes", "17"], [limits(), prices, speechcore_usage()],
+        code, result, req = self.cli(["check", "--minutes", "17"], [limits(), speechcore_usage()],
                                      ("NEURALDEEP_SPEECHCORE_API_KEY", ["subscription-secret"]), "speechcore")
         self.assertEqual((code, result["status"]), (0, "ready"))
         self.assertEqual(result["quota_observed"]["units_required"], 1)
         self.assertEqual(result["quota_observed"]["endpoint"], client.SPEECH + "/usage")
-        self.assertEqual([c.args[1] for c in req.call_args_list][2:], [client.SPEECH + "/usage"])
+        self.assertEqual([c.args[1] for c in req.call_args_list], [client.HUB + "/limits", client.SPEECH + "/usage"])
 
     def test_minute_billed_services_need_minutes(self):
         rows = {"prices": [{"model": "speechcore", "billing": "minute", "rub_per_min": 1.0, "premium": False}]}
