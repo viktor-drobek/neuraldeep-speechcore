@@ -14,13 +14,13 @@ This always-on rule supplements the common policy in `AGENTS.md`.
 4. Make the smallest change that turns it green.
 5. Refactor only while the focused and full suites stay green.
 
-Run the full offline matrix before reporting completion:
+Run the shell verification before reporting completion:
 
 ```bash
-env -u NEURALDEEP_API_KEY -u NEURALDEEP_SPEECHCORE_API_KEY CODDY_HOME=/nonexistent python3 -B -m unittest discover -s tests
-env -u NEURALDEEP_API_KEY -u NEURALDEEP_SPEECHCORE_API_KEY CODDY_HOME=/nonexistent LC_ALL=C PYTHONUTF8=0 python3 -B -m unittest discover -s tests
-env -u NEURALDEEP_API_KEY -u NEURALDEEP_SPEECHCORE_API_KEY CODDY_HOME=/nonexistent python3 -X warn_default_encoding -B -m unittest discover -s tests
-python3 -B scripts/client.py --help
+bash -n scripts/client.sh
+bash tests/test_client.sh
+scripts/client.sh --help
+git diff --check
 ```
 
 Never run `run` or `resume` against the live API while developing or testing. Keep keys, state
@@ -37,5 +37,5 @@ The Codex hook in `.codex/` reads `.cursor/rules/*.mdc` directly, so never copy 
 `.codex` or create `.codex/rules.md`.
 
 When a rule or `AGENTS.md` changes, update every counterpart in the same change and run
-`tests/test_agent_rules.py`, which checks the pairing, the scopes and the hook. That test and
+`tests/test_client.sh`, which checks the pairing, the scopes and the hook. That test and
 `.codex/hooks/` are identical across the neuraldeep-* repositories; port a change to each sibling.

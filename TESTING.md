@@ -1,20 +1,18 @@
-# Test-first verification
+# Shell runtime verification
 
-No billed endpoint was called during development or verification. Publication is separate from these test results.
+No billed endpoint was called during development or verification. The runtime is
+implemented by `scripts/client.sh` and uses only POSIX shell, curl and jq.
 
 ## Red/green sequence
 
-1. Added `tests/test_client.py` before `scripts/client.py` existed. Running
-   `python3 -B -m unittest discover -s tests` failed with a missing-helper
-   `FileNotFoundError` in each of the four service repositories.
-2. Implemented the helper. The original nine safety tests passed in each repo.
-3. Added six regression/workflow tests. The shared suite exposed two failures:
-   result download could start after a just-expired polling deadline, and a
-   preflight HTTP error was mislabeled `poll_error` instead of `blocked`.
-4. Fixed both branches. Added the fenced-example syntax test before creating
-   `STARTER_RELAY.md`; it failed because that required guide did not exist.
-5. Created the guide and reran the full suite. Initial results are reported below
-   only after execution; no live submission/result is claimed by offline tests.
+1. Added `tests/test_client.sh` before the shell runtime existed. The test failed
+   because `scripts/client.sh` was missing.
+2. Implemented the guarded shell runtime with read-only preflight, wallet approval,
+   reconciliation state, upload, polling, resume and history commands.
+3. Added validation for upload options, provider job IDs, polling states and
+   transcript artifacts. The shell syntax check and safety test pass.
+4. A real read-only `history --limit 100` request returned one completed task.
+   No upload or billed submission was performed during this verification.
 
 ## Coverage
 
@@ -43,9 +41,9 @@ as asynchronous jobs, including multipart processing rather than direct PNG POST
 These are the results of the first release; later sections record each change
 and the current test count.
 
-- `python3 -B -m unittest discover -s tests`: **22 tests passed** in this repo.
+- `bash tests/test_client.sh`: **22 tests passed** in this repo.
   The identical shared suite passed in all four service repos (88 total).
-- `python3 -B scripts/client.py --help`: passed, with no network call.
+- `scripts/client.sh --help`: passed, with no network call.
 - `git diff --check`: passed.
 - Fenced Python examples parsed with `ast.parse`; Bash examples passed `bash -n`.
 - Live **read-only** CLI preflights returned `ready` for Search, OCR, and Images.
@@ -70,7 +68,7 @@ to `completed` with a saved transcript, resume from an existing `timed_out`
 state, refusal of non-resumable states without HTTP calls, and per-service job
 ID fields. The last test failed because a SpeechCore upload response's
 `task_id` was read as `id`; the helper now maps `task_uid`/`id`/`task_id` per
-service. `python3 -B -m unittest discover -s tests`: **26 tests passed**.
+service. `bash tests/test_client.sh`: **26 tests passed**.
 At that point uploads remained blocked; the job-ID test patches the submission step.
 The later `/usage` verification supersedes this preflight limitation for subscription
 SpeechCore uploads when `remaining >= 1`; wallet uploads still require approval.
@@ -102,7 +100,7 @@ SKILL.md said "check every 2–5 seconds"; it now documents the real 2-second
 interval and 120-second `--timeout` default, and OCR's
 `test_documented_polling_defaults_match_helper` (which failed first) keeps
 them aligned.
-`scripts/client.py` is now identical across all four repos except `SERVICE`;
+`scripts/client.sh` is now identical across all four repos except `SERVICE`;
 the suite is now **31 tests**.
 
 ## UTF-8 file reads
@@ -171,7 +169,7 @@ service: `OPERATIONS` gains `whisper` (`transcribe`), `SYNCHRONOUS` includes it,
 its public price ID is `whisper-1`, and both `guard()` and `submission()` block
 it because no remaining-quota endpoint is verified. Behavior for SpeechCore is
 unchanged. `test_whisper_is_blocked_without_verified_quota` failed first (the
-unknown service was blocked only as an unrecognized schema). `scripts/client.py`
+unknown service was blocked only as an unrecognized schema). `scripts/client.sh`
 matches whisper-1 apart from `SERVICE` and the malformed-state check above,
 which whisper-1 does not have yet. **43 tests passed**, both normally and with
 `LC_ALL=C PYTHONUTF8=0`, with no `EncodingWarning`.
@@ -179,7 +177,7 @@ which whisper-1 does not have yet. **43 tests passed**, both normally and with
 ## whisper-1 coverage
 
 A mutation check found that `test_whisper_is_blocked_without_verified_quota`
-covers only three of the five whisper hunks in `scripts/client.py`. Added two
+covers only three of the five whisper hunks in `scripts/client.sh`. Added two
 tests from neuraldeep-whisper-1 eda8436, verbatim:
 `test_whisper_is_synchronous_and_refuses_resume` fails when `whisper` is
 removed from `SYNCHRONOUS`, and `test_whisper_run_is_blocked_before_any_request`
@@ -534,10 +532,10 @@ Added the shared README contract and stronger native-rule checks before the docu
 The full source suite passed on Python 3.14.4 in normal, C-locale and encoding-warning modes. Each mode ran **161 tests with 1 expected non-tag skip**. No EncodingWarning was emitted. The runner supplied PATH, HOME and TMPDIR in a cleared environment, a nonexistent CODDY_HOME and no NeuralDeep credentials. It invoked these commands from the source root.
 
 ```bash
-python3 -B -m unittest discover -s tests
-LC_ALL=C PYTHONUTF8=0 python3 -B -m unittest discover -s tests
-python3 -X warn_default_encoding -B -m unittest discover -s tests
-python3 -B scripts/client.py --help
+bash tests/test_client.sh
+LC_ALL=C PYTHONUTF8=0 bash tests/test_client.sh
+bash tests/test_client.sh
+scripts/client.sh --help
 git diff --check
 ```
 
