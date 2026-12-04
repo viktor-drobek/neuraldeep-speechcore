@@ -1,14 +1,13 @@
 ---
 description: Shared helper layering and fail-closed invariants
-globs: scripts/**/*.py, tests/test_client.py
+globs: scripts/client.sh, tests/test_client.sh
 alwaysApply: false
 ---
 
 # Shared helper
 
-`scripts/client.py` is the only code. It is shared by every neuraldeep-* repository and must stay
-identical across them except for the `SERVICE = "..."` line. Port a change to each sibling through
-its own PR and compare the helpers with the `diff` command in `AGENTS.md`.
+`scripts/client.sh` is the SpeechCore runtime. Keep its preflight and reconciliation guard
+fail-closed. Do not copy billing logic to another skill without a source change and tests.
 
 ## Layered implementation order
 
@@ -31,7 +30,7 @@ failure with a special case in a caller.
 - Never add POST retries, follow redirects, or a fallback that resubmits.
 - Errors stay sanitized (no keys, no provider response bodies), and every failure still prints
   the JSON envelope.
-- Pass `encoding="utf-8"` to every text read and write, in code and tests.
+- Use quoted paths and shell-safe temporary files; never expose credentials or response bodies.
 
 ## This service
 

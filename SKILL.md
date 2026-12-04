@@ -10,7 +10,7 @@ description: >
   meeting analysis, or podcast processing.
   A `blocked` upload is the final answer: report it and stop, never bypass it.
 metadata:
-  version: 2.2.0
+  version: 2.3.0
   neuraldeep:
     emoji: "🎙️"
     base_url: "https://speechcore.neuraldeep.ru/api"
@@ -57,7 +57,7 @@ block but a question: show the user the cost and wait for their answer (see
 
 ## What the helper does
 
-`scripts/client.py` supports four SpeechCore commands:
+`scripts/client.sh` supports four SpeechCore commands:
 
 - `check upload --minutes N`: read-only preflight for `N` minutes of audio. A
   subscription key checks `GET /usage` and requires at least one remaining
@@ -115,9 +115,9 @@ https://speechcore.neuraldeep.ru/api
 ### Guarded helper example
 ```bash
 # Read-only check for 3 minutes of audio. Spends nothing.
-python3 scripts/client.py check upload --minutes 3
+scripts/client.sh check upload --minutes 3
 # After the user approved 3.00 RUB for a 2 min 30 s recording, from a wallet key:
-python3 scripts/client.py run upload --file meeting.mp3 --minutes 3 --wallet-limit 3.00 --state speech-state.json --output transcript.json
+scripts/client.sh run upload --file meeting.mp3 --minutes 3 --wallet-limit 3.00 --state speech-state.json --output transcript.json
 ```
 
 The helper checks the subscription's `/usage` quota before any upload. After the upload
@@ -147,7 +147,7 @@ helper does not send provider-only model options for SpeechCore.
 ```bash
 # Attach an already existing job; this does not upload or spend a credit.
 # Replace PROVIDER_JOB_ID with the real ID, never submit again to obtain one.
-python3 scripts/client.py resume --job-id PROVIDER_JOB_ID --state speech-state.json --output transcript.json --timeout 1200
+scripts/client.sh resume --job-id PROVIDER_JOB_ID --state speech-state.json --output transcript.json --timeout 1200
 ```
 
 **API status response** (`GET /transcriptions/{id}/status`, polled internally by the helper):
@@ -184,7 +184,7 @@ Use the artifact reference in the returned envelope; never treat a timeout as su
 Fetch it through the read-only resume path:
 
 ```bash
-python3 scripts/client.py resume --job-id PROVIDER_JOB_ID --markdown \
+scripts/client.sh resume --job-id PROVIDER_JOB_ID --markdown \
   --state speech-markdown-state.json --output transcript.md
 ```
 
@@ -196,7 +196,7 @@ provenance. It does not submit a new upload.
 Fetch the provider's speaker summary after completion:
 
 ```bash
-python3 scripts/client.py resume --job-id PROVIDER_JOB_ID --speakers \
+scripts/client.sh resume --job-id PROVIDER_JOB_ID --speakers \
   --min-seconds 10 --state speech-speakers-state.json --output speakers.json
 ```
 
@@ -206,7 +206,7 @@ The JSON contains `speakers_count`, `active_speakers_count` and a validated
 ### List your transcriptions
 
 ```bash
-python3 scripts/client.py history --limit 20
+scripts/client.sh history --limit 20
 ```
 
 `history` performs only `GET /transcriptions?limit=N`. It returns task IDs,
@@ -215,22 +215,12 @@ email, user ID and filename. The command does not create or resume a job.
 
 ---
 
-## 4. Complete Python Example
+## 4. Complete shell example
 
-```python
-import json
-from pathlib import Path
-import subprocess
+```bash
 # Resume an existing job using its durable private state. No upload occurs.
-run = subprocess.run(["python3", "scripts/client.py", "resume", "--state", "speech-state.json",
-                      "--output", "transcript.json", "--timeout", "1200"],
-                     capture_output=True, text=True, encoding="utf-8")
-envelope = json.loads(run.stdout)
-if run.returncode != 0 or envelope["status"] != "completed":
-    raise SystemExit(f"not completed: {envelope['status']} {envelope['errors']}")
-data = json.loads(Path(envelope["artifacts"][0]["reference"]).read_text(encoding="utf-8"))
-# The helper validates duration and segments; detected_language may be absent.
-print("lang:", data.get("detected_language"), "duration:", data["duration"])
+scripts/client.sh resume --job-id PROVIDER_JOB_ID \
+  --state speech-state.json --output transcript.json --timeout 1200
 ```
 
 ---
@@ -287,7 +277,7 @@ The estimate uses the public price list and the same units as the quota; the
 provider may round or count differently, so it is an estimate, not an invoice.
 
 ```bash
-python3 scripts/client.py check upload --minutes 3
+scripts/client.sh check upload --minutes 3
 ```
 
 ## Error handling

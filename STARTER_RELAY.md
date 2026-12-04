@@ -169,8 +169,8 @@ conclusions or a claim that an unfinished job succeeded.
 ## Verification
 
 ```bash
-python3 -B -m unittest discover -s tests
-python3 -B scripts/client.py --help
+bash tests/test_client.sh
+scripts/client.sh --help
 ```
 
 Tests use synthetic fixtures and mocked HTTP. The markdown check uses Python AST
