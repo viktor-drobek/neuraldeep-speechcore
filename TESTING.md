@@ -527,6 +527,14 @@ explained API errors, wallet billing with the user's approval, and wallet-paid
 transcription and SpeechCore uploads. `tests/test_release.py` passes; the tag
 check runs on the `v2.0.0` tag build after the merge.
 
+## Release metadata (v2.1.0)
+
+`metadata.version` is now 2.1.0, a minor release for the verified SpeechCore
+subscription quota route. The helper uses read-only `GET /usage`, validates
+`used_today`, `daily_limit` and `remaining`, and permits one subscription upload
+when `remaining >= 1`; wallet uploads still require explicit user approval.
+The offline suite and release metadata checks pass without billed API calls.
+
 ## README and agent-rule verification (2026-10-26)
 
 Added the shared README contract and stronger native-rule checks before the documentation and configuration fixes. The initial runs failed on missing README sections and host details, missing fork matching and incomplete new-family workflow guidance. A further failing recovery-guide test caught obsolete claims about wallet transcription and SpeechCore uploads.
