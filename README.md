@@ -35,7 +35,8 @@ Choose the helper operation rather than a similarly named provider-only feature.
 | Operation | Input | Output | Execution status |
 |---|---|---|---|
 | `upload` | Recording via --file and verified --minutes | Transcript JSON with timed speaker segments | Subscription or approved-wallet asynchronous submission |
-| `resume` | Saved state or documented --job-id attachment | Existing job result | Read-only job retrieval |
+| `resume` | Saved state or documented --job-id attachment | Existing job result, or `--markdown` / `--speakers` artifact | Read-only job retrieval |
+| `history` | Optional `--limit` from 1 to 100 | Safe task ID and status list | Read-only history retrieval |
 
 `check upload` performs read-only preflight. After an approved quote, `run upload` sends the recording once with `--wallet-limit`, `--state` and `--output`. Polling defaults to a bounded timeout. Use the documented `resume` workflow for an existing job rather than uploading again.
 

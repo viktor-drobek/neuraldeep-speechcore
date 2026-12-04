@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
 
 SERVICE = "speechcore"
@@ -195,6 +195,10 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def no_proxy_opener():
+    return build_opener(ProxyHandler({}), NoRedirect())
+
+
 def request(method, url, key, body=None, content_type="application/json", *, timeout=REQUEST_TIMEOUT, raw=False, opener=None):
     parsed = urlsplit(url)
     if (parsed.scheme != "https" or parsed.netloc not in
@@ -208,7 +212,8 @@ def request(method, url, key, body=None, content_type="application/json", *, tim
         headers["Authorization"] = "Bearer " + key
     req = Request(url, data=body, headers=headers, method=method)
     try:
-        with (opener or build_opener(NoRedirect())).open(req, timeout=timeout) as response:
+        selected_opener = opener or (no_proxy_opener() if os.environ.get("NEURALDEEP_NO_PROXY") == "1" else build_opener(NoRedirect()))
+        with selected_opener.open(req, timeout=timeout) as response:
             data = response.read()
             media_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         return (data, media_type) if raw else json.loads(data)
@@ -746,6 +751,37 @@ def poll(get, status_url, result_url, success, *, timeout=DEFAULT_TIMEOUT, inter
         time.sleep(min(interval, max(0, deadline - time.monotonic())))
 
 
+def speechcore_extra_urls(job_id, args):
+    if getattr(args, "markdown", False):
+        return (SPEECH + "/transcriptions/" + quote(job_id) + "/status",
+                SPEECH + "/transcriptions/" + quote(job_id) + "/markdown", "completed")
+    if getattr(args, "speakers", False):
+        return (SPEECH + "/transcriptions/" + quote(job_id) + "/status",
+                SPEECH + "/transcriptions/" + quote(job_id) + "/speakers?min_seconds=" + str(getattr(args, "min_seconds", 10)), "completed")
+    return None
+
+
+def validate_speechcore_extra(data, args):
+    if not isinstance(data, tuple) or len(data) != 2 or not isinstance(data[0], bytes) or not data[0]:
+        raise RequestError("Empty or invalid SpeechCore result; resume the same provider job")
+    body, media_type = data
+    if args.markdown:
+        if media_type not in ("text/plain", "text/markdown"):
+            raise RequestError("SpeechCore markdown result has an invalid media type; resume the same provider job")
+        return data
+    if media_type != "application/json":
+        raise RequestError("SpeechCore speakers result is not JSON; resume the same provider job")
+    try:
+        value = json.loads(body)
+        if not isinstance(value, dict) or type(value.get("speakers_count")) is not int \
+                or type(value.get("active_speakers_count")) is not int \
+                or not isinstance(value.get("speakers"), list):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise RequestError("Invalid SpeechCore speakers schema; resume the same provider job") from None
+    return body, media_type
+
+
 def job_urls(service, job_id):
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise JobError("Missing or invalid provider job ID; reconcile before submitting again")
@@ -833,12 +869,35 @@ def multipart(path, field, fields):
     return body, "multipart/form-data; boundary=" + boundary
 
 
+def speechcore_options(args):
+    if SERVICE != "speechcore":
+        return {}
+    options = {}
+    if getattr(args, "diarize", False):
+        options["diarize"] = "true"
+    if getattr(args, "diarize_speakers_num", None) is not None:
+        options["diarize_speakers_num"] = str(args.diarize_speakers_num)
+    if getattr(args, "diarize_max_speakers", None) is not None:
+        options["diarize_max_speakers"] = str(args.diarize_max_speakers)
+    if getattr(args, "language", None):
+        options["language"] = args.language
+    if getattr(args, "hotwords", None):
+        options["hotwords"] = args.hotwords
+    if getattr(args, "initial_prompt", None):
+        options["initial_prompt"] = args.initial_prompt
+    return options
+
+
 def submission(args):
     payload = json.loads(Path(args.payload).read_text(encoding="utf-8")) if args.payload else {}
     if not isinstance(payload, dict):
         raise Blocked("Payload must be a JSON object")
     url = {"diarize": HUB + "/audio/diarize", "whisper": HUB + "/audio/transcriptions",
            "speechcore": SPEECH + "/upload"}.get(SERVICE, HUB + "/" + SERVICE + "/" + args.operation)
+    if SERVICE == "speechcore":
+        options = speechcore_options(args)
+        if options:
+            url += "?" + urlencode(options)
     if SERVICE == "search":
         if args.operation == "tg":
             return "GET", url + "?" + urlencode(payload), None, "application/json"
@@ -985,10 +1044,11 @@ def execute(args):
                 state["status"] = "submitted"
                 save_state(args.state, state)
         if SERVICE not in SYNCHRONOUS:
-            status_url, result_url, success = job_urls(SERVICE, state["provider_job_id"])
+            extra_urls = speechcore_extra_urls(state["provider_job_id"], args) if SERVICE == "speechcore" else None
+            status_url, result_url, success = extra_urls or job_urls(SERVICE, state["provider_job_id"])
             data = poll(lambda url, **kw: request("GET", url, key, **kw),
                         status_url, result_url, success, timeout=args.timeout)
-            data = validate_result(SERVICE, data)
+            data = validate_speechcore_extra(data, args) if extra_urls else validate_result(SERVICE, data)
         state["artifacts"] = [save_artifact(args.output, data, result_url)]
         state["status"] = "completed"
     except WalletApproval as approval:
@@ -1014,15 +1074,40 @@ def execute(args):
     return state
 
 
+def history(limit, key):
+    if SERVICE != "speechcore":
+        raise Blocked("history applies only to SpeechCore")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise Blocked("History limit must be an integer from 1 to 100")
+    response = request("GET", f"{SPEECH}/transcriptions?limit={limit}", key)
+    if not isinstance(response, list):
+        raise Blocked("Unrecognized SpeechCore history schema")
+    result = []
+    for item in response:
+        if not isinstance(item, dict) or not isinstance(item.get("task_id"), str):
+            raise Blocked("Unrecognized SpeechCore history schema")
+        result.append({key: item[key] for key in item if key in {"task_id", "status", "created_at", "updated_at", "duration"}})
+    return {"status": "history", "transcriptions": result}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "run", "resume", "merge"))
+    parser.add_argument("command", choices=("check", "run", "resume", "merge", "history"))
     parser.add_argument("operation", nargs="?", choices=OPERATIONS[SERVICE], default=OPERATIONS[SERVICE][0])
     parser.add_argument("--payload", help="JSON request file (search or image generation)")
     parser.add_argument("--file", help="Input file for OCR, image processing or diarization")
     parser.add_argument("--pages", type=int, default=0, help="Verified OCR input page count; required before upload")
     parser.add_argument("--profile", choices=("fast", "pro"), default="fast")
     parser.add_argument("--model", choices=TRANSCRIPTION_MODELS, help="Transcription model (default gigaam-v3)")
+    parser.add_argument("--diarize", action="store_true", help="Enable SpeechCore speaker diarization")
+    parser.add_argument("--diarize-speakers-num", type=int, help="Known SpeechCore speaker count (1-20)")
+    parser.add_argument("--diarize-max-speakers", type=int, help="SpeechCore upper speaker limit (1-20)")
+    parser.add_argument("--language", help="SpeechCore language code")
+    parser.add_argument("--hotwords", help="SpeechCore terminology, up to 500 characters")
+    parser.add_argument("--initial-prompt", help="SpeechCore context prompt, up to 2000 characters")
+    parser.add_argument("--markdown", action="store_true", help="Fetch the completed SpeechCore markdown result")
+    parser.add_argument("--speakers", action="store_true", help="Fetch completed SpeechCore speaker statistics")
+    parser.add_argument("--min-seconds", type=int, default=10, help="Minimum active speaker duration for --speakers")
     parser.add_argument("--minutes", type=int, default=0, help="Verified audio duration in whole minutes, rounded up; required for audio services")
     parser.add_argument("--diarization", help="merge: diarization JSON from /v1/audio/diarize")
     parser.add_argument("--transcript", help="merge: transcript JSON with timed text segments")
@@ -1033,11 +1118,36 @@ def main():
     parser.add_argument("--job-id", help="Attach an existing provider job for read-only resume")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="Polling deadline in seconds")
     parser.add_argument("--wallet-limit", type=float, help="Roubles the user approved for paying this run from the wallet")
+    parser.add_argument("--limit", type=int, default=20, help="Number of SpeechCore history entries (1-100)")
+    parser.add_argument("--no-proxy", action="store_true", help="Ignore HTTP(S) and SOCKS proxy environment variables")
     args = parser.parse_args()
+    if args.no_proxy:
+        os.environ["NEURALDEEP_NO_PROXY"] = "1"
     if args.wallet_limit is not None and (not math.isfinite(args.wallet_limit) or args.wallet_limit <= 0):
         parser.error("--wallet-limit must be a finite positive number of roubles")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be finite and positive")
+    speechcore_args = (args.diarize, args.diarize_speakers_num, args.diarize_max_speakers,
+                       args.language, args.hotwords, args.initial_prompt, args.markdown,
+                       args.speakers)
+    if any(value not in (False, None, "") for value in speechcore_args) and SERVICE != "speechcore":
+        parser.error("SpeechCore options apply only to SpeechCore")
+    for value, name in ((args.diarize_speakers_num, "--diarize-speakers-num"),
+                        (args.diarize_max_speakers, "--diarize-max-speakers")):
+        if value is not None and not 1 <= value <= 20:
+            parser.error(f"{name} must be from 1 to 20")
+    if args.diarize_speakers_num is not None and args.diarize_max_speakers is not None:
+        parser.error("choose --diarize-speakers-num or --diarize-max-speakers")
+    if args.hotwords and len(args.hotwords) > 500:
+        parser.error("--hotwords must be at most 500 characters")
+    if args.initial_prompt and len(args.initial_prompt) > 2000:
+        parser.error("--initial-prompt must be at most 2000 characters")
+    if args.min_seconds < 0:
+        parser.error("--min-seconds must not be negative")
+    if args.markdown and args.speakers:
+        parser.error("choose --markdown or --speakers")
+    if (args.markdown or args.speakers) and args.command not in ("resume", "history"):
+        parser.error("--markdown and --speakers apply to resume or history")
     if args.model and SERVICE != "whisper":
         parser.error("--model applies only to transcription")
     if args.minutes and SERVICE not in MINUTE_SERVICES:
@@ -1052,14 +1162,18 @@ def main():
     if args.command == "merge" and bool(args.transcript) == (args.format == "rttm"):
         parser.error("merge needs --transcript, except --format rttm, which takes none")
     try:
-        result = execute(args)
+        if args.command == "history":
+            variable, keys = resolve_keys()
+            result = history(args.limit, keys[0])
+        else:
+            result = execute(args)
     except (Blocked, RequestError, JobError) as error:
         result = {"status": "blocked", "errors": [str(error)]}
     except (OSError, ValueError, KeyError):
         result = {"status": "blocked", "errors": ["Cannot proceed; check credentials, quota and private state. Do not resubmit an uncertain job."]}
     result = {**state_template(args.task_id, SERVICE), **result}
     print(json.dumps(result, indent=2))
-    return 0 if result["status"] in {"completed", "ready"} else 1
+    return 0 if result["status"] in {"completed", "ready", "history"} else 1
 
 
 if __name__ == "__main__":

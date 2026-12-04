@@ -10,7 +10,7 @@ description: >
   meeting analysis, or podcast processing.
   A `blocked` upload is the final answer: report it and stop, never bypass it.
 metadata:
-  version: 2.1.0
+  version: 2.2.0
   neuraldeep:
     emoji: "🎙️"
     base_url: "https://speechcore.neuraldeep.ru/api"
@@ -57,7 +57,7 @@ block but a question: show the user the cost and wait for their answer (see
 
 ## What the helper does
 
-`scripts/client.py` supports three SpeechCore commands:
+`scripts/client.py` supports four SpeechCore commands:
 
 - `check upload --minutes N`: read-only preflight for `N` minutes of audio. A
   subscription key checks `GET /usage` and requires at least one remaining
@@ -66,13 +66,18 @@ block but a question: show the user the cost and wait for their answer (see
   approved that amount, one billed `POST /upload` with the file, then polling and
   the validated transcript JSON from `GET /transcriptions/{id}`.
 - `resume`: attaches to an existing transcription job, polls its status, and
-  saves the validated transcript JSON.
+  saves the validated transcript JSON or a read-only markdown/speaker artifact.
+- `history --limit N`: read-only list of the user's jobs. The helper keeps only
+  task ID, status and timestamps, and intentionally omits provider metadata such
+  as email, user ID and filename.
 
 `--minutes` is the length of the recording in whole minutes, rounded up, verified
 locally. It is used for the wallet estimate; a subscription upload consumes one
-SpeechCore transcription regardless of duration. The
-helper sends no upload options (diarization, hotwords, prompts), and does not
-fetch markdown, list transcriptions, or export SRT/VTT/DOCX/PDF. Produce subtitles
+SpeechCore transcription regardless of duration. Upload options are sent as URL
+query parameters: `--diarize`, one of `--diarize-speakers-num N` or
+`--diarize-max-speakers N` (1–20), `--language`, `--hotwords` (up to 500
+characters) and `--initial-prompt` (up to 2000 characters). `--markdown` and
+`--speakers` perform GET requests only after a job is completed. Produce subtitles
 or documents locally from the saved JSON `segments`; the agent, not the API,
 writes summaries and answers questions about the transcript.
 
@@ -119,14 +124,16 @@ The helper checks the subscription's `/usage` quota before any upload. After the
 the helper keeps the `task_id`, polls the job and saves the transcript; a polling
 timeout ends `timed_out`, and `resume` continues the same job.
 
-**Documented API options (URL query parameters).** The helper sends none of them;
-they are listed for reference only:
-- `diarize=true` — enable speaker separation (SPEAKER_00, SPEAKER_01…)
-- `diarize_speakers_num=N` — hint number of speakers (1–20, more accurate than auto)
-- `language=ru` — fix language instead of auto-detect
-- `hotwords` — space/comma-separated keywords for higher accuracy (≤500 chars)
-- `initial_prompt` — context prompt (≤2000 chars), e.g. "Technical call about LLM infra"
-- `model` — whisper model name (default `large-v3`)
+**Upload options.** The helper sends supported options as URL query parameters:
+- `--diarize` — enable speaker separation (SPEAKER_00, SPEAKER_01…)
+- `--diarize-speakers-num N` — hint the known number of speakers (1–20)
+- `--diarize-max-speakers N` — set an upper bound when the exact count is unknown (1–20)
+- `--language ru` — fix the language instead of auto-detecting it
+- `--hotwords` — space/comma-separated terminology (≤500 characters)
+- `--initial-prompt` — context prompt (≤2000 characters)
+
+The exact-count and upper-bound speaker options are mutually exclusive. The
+helper does not send provider-only model options for SpeechCore.
 
 ### Response
 ```json
@@ -174,11 +181,37 @@ Use the artifact reference in the returned envelope; never treat a timeout as su
 
 ### Markdown with timestamps
 `GET /transcriptions/{id}/markdown` provides timestamped markdown after completion.
-The helper does not fetch it; it saves only the JSON result.
+Fetch it through the read-only resume path:
+
+```bash
+python3 scripts/client.py resume --job-id PROVIDER_JOB_ID --markdown \
+  --state speech-markdown-state.json --output transcript.md
+```
+
+The helper validates the text media type and records the endpoint in artifact
+provenance. It does not submit a new upload.
+
+### Speaker statistics
+
+Fetch the provider's speaker summary after completion:
+
+```bash
+python3 scripts/client.py resume --job-id PROVIDER_JOB_ID --speakers \
+  --min-seconds 10 --state speech-speakers-state.json --output speakers.json
+```
+
+The JSON contains `speakers_count`, `active_speakers_count` and a validated
+`speakers` list. The request is read-only.
 
 ### List your transcriptions
-`GET /transcriptions?limit=20` lists existing transcriptions. This is read-only
-and not wrapped by the helper; keep returned IDs and transcript metadata private.
+
+```bash
+python3 scripts/client.py history --limit 20
+```
+
+`history` performs only `GET /transcriptions?limit=N`. It returns task IDs,
+statuses and timestamps, while intentionally omitting provider metadata such as
+email, user ID and filename. The command does not create or resume a job.
 
 ---
 
